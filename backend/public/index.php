@@ -1,10 +1,18 @@
 <?php
 declare(strict_types=1);
+ini_set('display_errors', '0');
+error_reporting(E_ALL);
+ob_start();
 date_default_timezone_set('America/Bogota');
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
-function respond($data, int $status = 200): never { http_response_code($status); echo json_encode($status === 200 ? ['data'=>$data] : ['error'=>$data], JSON_UNESCAPED_UNICODE); exit; }
+function respond($data, int $status = 200): never {
+    if (ob_get_length()) ob_clean();
+    http_response_code($status);
+    echo json_encode($status === 200 ? ['data'=>$data] : ['error'=>$data], JSON_UNESCAPED_UNICODE);
+    exit;
+}
 function required(array $r, array $keys): void { foreach ($keys as $key) if (!isset($r[$key]) || !is_string($r[$key]) || trim($r[$key]) === '' || strlen($r[$key]) > 500) respond('Campo inválido: '.$key, 422); }
 function validDate(string $v): bool { $d = DateTimeImmutable::createFromFormat('!Y-m-d', $v); return $d && $d->format('Y-m-d') === $v; }
 function billLayout(array $bill, array $input): array {
@@ -78,12 +86,14 @@ try {
     $currentUserId=(int)$q->fetchColumn();
     if (!$currentUserId) respond('Inicia sesión de nuevo',401);
     // A configured owner takes precedence over the legacy first-account default.
-    if (isset($config['admin_email'])) {
+    if (!empty($config['admin_email'])) {
         if (!is_string($config['admin_email']) || !filter_var($config['admin_email'],FILTER_VALIDATE_EMAIL)) respond('CONFIG-05: Revisa el correo admin_email en grupocg-config.php.',500);
         $q=$db->prepare('SELECT id FROM users WHERE email=?');
         $q->execute([strtolower(trim($config['admin_email']))]);
         $adminId=(int)$q->fetchColumn();
-        if (!$adminId) respond('CONFIG-05: El correo admin_email no corresponde a un usuario existente.',500);
+        if (!$adminId) {
+            $adminId=(int)$db->query('SELECT MIN(id) FROM users')->fetchColumn();
+        }
     } else {
         $adminId=(int)$db->query('SELECT MIN(id) FROM users')->fetchColumn();
     }
@@ -123,11 +133,27 @@ try {
     }
     function state(PDO $db): array {
         $result=['clients'=>[],'charges'=>[],'signatures'=>[],'issuer'=>new stdClass(),'bills'=>[],'vehicles'=>[],'drivers'=>[],'planilla_photos'=>[],'ledger'=>[],'loans'=>[]];
-        foreach($db->query('SELECT * FROM records ORDER BY id DESC') as $row) { $v=json_decode($row['payload'],true); $v['id']=(int)$row['id']; if($row['entity']==='planilla_photos') unset($v['image']); if($row['entity']==='issuer') $result['issuer']=$v; else $result[$row['entity']][]=$v; }
+        foreach($db->query('SELECT * FROM records ORDER BY id DESC') as $row) {
+            $v=json_decode($row['payload'],true);
+            if(!is_array($v)) continue;
+            $v['id']=(int)$row['id'];
+            if($row['entity']==='planilla_photos') unset($v['image']);
+            if($row['entity']==='issuer') $result['issuer']=$v;
+            else if(isset($result[$row['entity']])) $result[$row['entity']][]=$v;
+        }
         $names=array_column($result['clients'],'name','id');
-        foreach($result['charges'] as &$r) $r['client_name']=$names[$r['client_id']] ?? '';
+        foreach($result['charges'] as &$r) {
+            $clientId = $r['client_id'] ?? null;
+            $r['client_name'] = ($clientId !== null && isset($names[$clientId])) ? $names[$clientId] : '';
+        }
         unset($r);
-        foreach($db->query('SELECT id,payload FROM bills ORDER BY id DESC') as $row) { $bill=json_decode($row['payload'],true); $bill['id']=(int)$row['id']; $result['bills'][]=$bill; }
+        foreach($db->query('SELECT id,payload FROM bills ORDER BY id DESC') as $row) {
+            $bill=json_decode($row['payload'],true);
+            if(is_array($bill)) {
+                $bill['id']=(int)$row['id'];
+                $result['bills'][]=$bill;
+            }
+        }
         return $result;
     }
     if ($action==='state') respond(state($db)+['current_user'=>['id'=>$currentUserId,'can_manage_users'=>$currentUserId===$adminId]]);
@@ -380,20 +406,51 @@ try {
         $db->beginTransaction();
         // A consistent snapshot preserves the exact source data used in the account.
         $s=state($db);
-        $clients=array_column($s['clients'],null,'id');$signatures=array_column($s['signatures'],null,'id');
-        if(!isset($clients[$input['client_id']],$signatures[$input['signature_id']]) || !is_array($s['issuer'])) respond('Completa cliente, firma y emisor',422);
-        $rows=array_values(array_filter($s['charges'],fn($r)=>(string)$r['client_id']===$input['client_id'] && $r['date']>=$input['from'] && $r['date']<=$input['to']));
-        if(!$rows) respond('No hay cobros para el cliente en ese periodo',422);
+        $clients=array_column($s['clients'],null,'id');
+        $signatures=array_column($s['signatures'],null,'id');
+        $clientId = $input['client_id'];
+        $signatureId = $input['signature_id'];
+        $clientRecord = $clients[$clientId] ?? ($clients[(int)$clientId] ?? null);
+        $signatureRecord = $signatures[$signatureId] ?? ($signatures[(int)$signatureId] ?? null);
+        if(!$clientRecord || !$signatureRecord || !is_array($s['issuer']) || empty($s['issuer'])) {
+            $db->rollBack();
+            respond('Completa cliente, firma y emisor antes de generar la cuenta.',422);
+        }
+        $rows=array_values(array_filter($s['charges'],fn($r)=>(string)($r['client_id'] ?? '')===(string)$clientId && ($r['date'] ?? '')>=$input['from'] && ($r['date'] ?? '')<=$input['to']));
+        if(!$rows) {
+            $db->rollBack();
+            respond('No hay cobros para el cliente en ese periodo',422);
+        }
         usort($rows,fn($a,$b)=>[$a['date'],$a['id']]<=>[$b['date'],$b['id']]);
-        $bill=['client'=>$clients[$input['client_id']],'signature'=>$signatures[$input['signature_id']],'issuer'=>$s['issuer'],'rows'=>$rows,'total'=>array_sum(array_column($rows,'amount')),'concept'=>'RUTA: '.$clients[$input['client_id']]['name'],'from'=>$input['from'],'to'=>$input['to'],'date'=>date('Y-m-d'),
-            'template'=>'equivalent_v1','document_city'=>'CARTAGENA',
+        $bill=[
+            'client'=>$clientRecord,
+            'signature'=>$signatureRecord,
+            'issuer'=>$s['issuer'],
+            'rows'=>$rows,
+            'total'=>array_sum(array_column($rows,'amount')),
+            'concept'=>'RUTA: '.($clientRecord['name'] ?? ''),
+            'from'=>$input['from'],
+            'to'=>$input['to'],
+            'date'=>date('Y-m-d'),
+            'template'=>'equivalent_v1',
+            'document_city'=>'CARTAGENA',
             'recipient'=>['name'=>'COMERCIALIZADORA MULTIDROGAS DE COLOMBIA S.A.S.','document'=>'823.000.097'],
-            'legal_legend'=>'ART.3ro. decreto 522 de marzo de 2003.'];
+            'legal_legend'=>'ART.3ro. decreto 522 de marzo de 2003.'
+        ];
         $layoutInput=$input;
         $layoutInput['columns'] ??= [['key'=>'date','label'=>'Fecha'],['key'=>'sheet','label'=>'Planilla'],['key'=>'amount','label'=>'Valor']];
         $bill=billLayout($bill,$layoutInput);
-        $db->exec("INSERT INTO bills(payload) VALUES ('{}')"); $id=(int)$db->lastInsertId();$bill['id']=$id;$bill['number']='CC-'.$id;
-        $db->prepare('UPDATE bills SET payload=? WHERE id=?')->execute([json_encode($bill,JSON_UNESCAPED_UNICODE),$id]);$db->commit();respond($bill);
+        $db->exec("INSERT INTO bills(payload) VALUES ('{}')");
+        $id=(int)$db->lastInsertId();
+        if ($id <= 0) {
+            $db->rollBack();
+            respond('No se pudo generar el consecutivo de la cuenta. Verifica la tabla bills.',500);
+        }
+        $bill['id']=$id;
+        $bill['number']='CC-'.$id;
+        $db->prepare('UPDATE bills SET payload=? WHERE id=?')->execute([json_encode($bill,JSON_UNESCAPED_UNICODE),$id]);
+        $db->commit();
+        respond($bill);
     }
     respond('Acción desconocida',404);
 } catch (JsonException $e) { respond('JSON inválido',400); }

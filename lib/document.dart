@@ -103,7 +103,14 @@ Future<Uint8List> buildDocument(Map<String, dynamic> bill) async {
   ];
   final headingDate = equivalent
       ? '${bill['document_city']}, ${date.day} DE ${months[date.month - 1]} DEL ${date.year}'
-      : '${issuer['city']}, ${bill['date']}';
+      : '${issuer['city'] ?? ''}, ${bill['date']}';
+  Uint8List? signatureBytes;
+  try {
+    final rawImg = bill['signature']?['image'];
+    if (rawImg is String && rawImg.isNotEmpty) {
+      signatureBytes = base64Decode(rawImg);
+    }
+  } catch (_) {}
   doc.addPage(pw.MultiPage(
       pageFormat:
           columns.length > 5 ? PdfPageFormat.a4.landscape : PdfPageFormat.a4,
@@ -185,14 +192,14 @@ Future<Uint8List> buildDocument(Map<String, dynamic> bill) async {
                 alignment: pw.Alignment.centerRight,
                 child: pw.Text('TOTAL: ${money(total)}')),
             pw.SizedBox(height: 25),
-            pw.Image(
-                pw.MemoryImage(
-                    base64Decode(bill['signature']['image'] as String)),
-                height: 70,
-                width: 180,
-                fit: pw.BoxFit.contain),
+            if (signatureBytes != null)
+              pw.Image(
+                  pw.MemoryImage(signatureBytes),
+                  height: 70,
+                  width: 180,
+                  fit: pw.BoxFit.contain),
             pw.Text(
-                '${bill['signature']['name']}\n${bill['signature']['document']}'),
+                '${bill['signature']?['name'] ?? ''}\n${bill['signature']?['document'] ?? ''}'),
           ]));
   return doc.save();
 }

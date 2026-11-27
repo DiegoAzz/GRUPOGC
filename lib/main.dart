@@ -262,7 +262,8 @@ class _HomeState extends State<Home> {
 
   Future<void> generate() async {
     if ((data['clients'] as List).isEmpty ||
-        (data['signatures'] as List).isEmpty) {
+        (data['signatures'] as List).isEmpty ||
+        (data['issuer'] as Map).isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text(
               'Registra primero un cliente, una firma y los datos del emisor.')));

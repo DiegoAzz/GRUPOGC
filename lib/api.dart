@@ -20,7 +20,20 @@ class Api {
             body: jsonEncode({'action': action, ...?data}))
         .timeout(const Duration(seconds: 30));
     if (response.statusCode == 401) token = '';
-    final body = jsonDecode(response.body) as Map<String, dynamic>;
+    Map<String, dynamic> body;
+    try {
+      body = jsonDecode(response.body) as Map<String, dynamic>;
+    } catch (_) {
+      final cleanText = response.body
+          .replaceAll(RegExp(r'<[^>]*>'), ' ')
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      throw Exception(response.statusCode != 200
+          ? (cleanText.isNotEmpty
+              ? cleanText
+              : 'Error del servidor (${response.statusCode})')
+          : 'Respuesta inválida del servidor');
+    }
     if (response.statusCode != 200) {
       throw Exception(body['error'] ?? 'Error del servidor');
     }
