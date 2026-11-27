@@ -1,16 +1,41 @@
 <?php
 declare(strict_types=1);
 ini_set('display_errors', '0');
+ini_set('memory_limit', '512M');
 error_reporting(E_ALL);
 ob_start();
 date_default_timezone_set('America/Bogota');
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 header('X-Content-Type-Options: nosniff');
+
+register_shutdown_function(function() {
+    $error = error_get_last();
+    if ($error !== null && in_array($error['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR])) {
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        http_response_code(500);
+        header('Content-Type: application/json; charset=utf-8');
+        $msg = 'Error fatal en el servidor: ' . $error['message'] . ' en ' . basename($error['file']) . ':' . $error['line'];
+        $json = json_encode(['error' => $msg], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        header('Content-Length: ' . strlen((string)$json));
+        echo $json;
+    }
+});
+
 function respond($data, int $status = 200): never {
-    if (ob_get_length()) ob_clean();
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
     http_response_code($status);
-    echo json_encode($status === 200 ? ['data'=>$data] : ['error'=>$data], JSON_UNESCAPED_UNICODE);
+    $payload = $status === 200 ? ['data'=>$data] : ['error'=>$data];
+    $json = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    if ($json === false) {
+        $json = json_encode(['error' => 'Error de codificación JSON: ' . json_last_error_msg()]);
+    }
+    header('Content-Length: ' . strlen((string)$json));
+    echo $json;
     exit;
 }
 function required(array $r, array $keys): void { foreach ($keys as $key) if (!isset($r[$key]) || !is_string($r[$key]) || trim($r[$key]) === '' || strlen($r[$key]) > 500) respond('Campo inválido: '.$key, 422); }
@@ -133,7 +158,12 @@ try {
     }
     function state(PDO $db): array {
         $result=['clients'=>[],'charges'=>[],'signatures'=>[],'issuer'=>new stdClass(),'bills'=>[],'vehicles'=>[],'drivers'=>[],'planilla_photos'=>[],'ledger'=>[],'loans'=>[]];
-        foreach($db->query('SELECT * FROM records ORDER BY id DESC') as $row) {
+        try {
+            $stmt = $db->query("SELECT id, entity, IF(entity='planilla_photos', JSON_REMOVE(payload, '$.image'), payload) AS payload FROM records ORDER BY id DESC");
+        } catch (Throwable) {
+            $stmt = $db->query("SELECT id, entity, payload FROM records ORDER BY id DESC");
+        }
+        foreach($stmt as $row) {
             $v=json_decode($row['payload'],true);
             if(!is_array($v)) continue;
             $v['id']=(int)$row['id'];
@@ -468,7 +498,7 @@ catch (PDOException $e) {
         default => 'DB-07: Falló una operación de base de datos. Revisa el registro de errores PHP en Hostinger.',
     };
     if (str_contains($e->getMessage(), 'could not find driver')) $message = 'DB-08: Activa la extensión pdo_mysql en la configuración PHP de Hostinger.';
-    respond($message,500);
+    respond($message . ' (MySQL: ' . $e->getMessage() . ')', 500);
 }
 catch (ParseError $e) { error_log((string)$e); respond('CONFIG-04: Hay un error de sintaxis en la configuración PHP. Revisa comillas, comas y punto y coma en grupocg-config.php.',500); }
-catch (Throwable $e) { if(isset($db) && $db->inTransaction()) $db->rollBack(); error_log((string)$e); respond('No se pudo procesar la solicitud. Revisa la configuración del servidor.',500); }
+catch (Throwable $e) { if(isset($db) && $db->inTransaction()) $db->rollBack(); error_log((string)$e); respond('No se pudo procesar la solicitud: ' . $e->getMessage(), 500); }
