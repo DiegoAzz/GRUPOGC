@@ -157,7 +157,7 @@ try {
         setcookie('grupocg_session',$_COOKIE['grupocg_session'],['expires'=>time()+34560000,'path'=>'/grupocg/api/','secure'=>true,'httponly'=>true,'samesite'=>'Strict']);
     }
     function state(PDO $db): array {
-        $result=['clients'=>[],'charges'=>[],'signatures'=>[],'issuer'=>new stdClass(),'bills'=>[],'vehicles'=>[],'drivers'=>[],'planilla_photos'=>[],'ledger'=>[],'loans'=>[]];
+        $result=['clients'=>[],'charges'=>[],'signatures'=>[],'issuer'=>new stdClass(),'issuers'=>[],'bills'=>[],'vehicles'=>[],'drivers'=>[],'planilla_photos'=>[],'ledger'=>[],'loans'=>[]];
         try {
             $stmt = $db->query("SELECT id, entity, IF(entity='planilla_photos', JSON_REMOVE(payload, '$.image'), payload) AS payload FROM records ORDER BY id DESC");
         } catch (Throwable) {
@@ -168,8 +168,11 @@ try {
             if(!is_array($v)) continue;
             $v['id']=(int)$row['id'];
             if($row['entity']==='planilla_photos') unset($v['image']);
-            if($row['entity']==='issuer') $result['issuer']=$v;
+            if($row['entity']==='issuer') $result['issuers'][]=$v;
             else if(isset($result[$row['entity']])) $result[$row['entity']][]=$v;
+        }
+        if (!empty($result['issuers'])) {
+            $result['issuer'] = $result['issuers'][0];
         }
         $names=array_column($result['clients'],'name','id');
         foreach($result['charges'] as &$r) {
@@ -372,6 +375,7 @@ try {
     }
     if ($action==='delete') {
         $entity=$input['entity'] ?? null;
+        if ($entity === 'issuers') $entity = 'issuer';
         $id=$input['id'] ?? null;
         if (!is_string($entity) || !in_array($entity,['clients','vehicles','drivers','charges','signatures','issuer','bills','planilla_photos','ledger','loans'],true) || !is_int($id) || $id<=0) respond('Registro inválido',422);
         $db->beginTransaction();
@@ -392,6 +396,7 @@ try {
     }
     if ($action==='save') {
         $entity=$input['entity'] ?? ''; $r=$input['record'] ?? [];
+        if ($entity === 'issuers') $entity = 'issuer';
         $fields=['clients'=>['name','document','phone','email','address'],'charges'=>['date','client_id','vehicle_id','driver_id','sheet','value'],'signatures'=>['name','document'],'issuer'=>['name','document','phone','email','address','city'],'vehicles'=>['name','document'],'drivers'=>['name','document','phone']];
         if (!isset($fields[$entity]) || !is_array($r)) respond('Registro inválido',422);
         required($r,$fields[$entity]);
@@ -423,7 +428,6 @@ try {
             if(!$size || strlen($image)>2097152 || !in_array($size['mime'],['image/png','image/jpeg'],true) || $size[0]>6000 || $size[1]>6000) respond('Firma inválida. Usa PNG o JPG de hasta 2 MB y 6000 píxeles.',422);
             $clean['image']=base64_encode($image);
         }
-        if ($entity==='issuer') { $id=(int)$db->query("SELECT id FROM records WHERE entity='issuer' LIMIT 1")->fetchColumn(); }
         $payload=json_encode($clean,JSON_UNESCAPED_UNICODE);
         if($id) { $q=$db->prepare('SELECT id FROM records WHERE id=? AND entity=?');$q->execute([$id,$entity]);if(!$q->fetchColumn()) respond('Registro inexistente',404);$db->prepare('UPDATE records SET payload=? WHERE id=? AND entity=?')->execute([$payload,$id,$entity]); }
         else $db->prepare('INSERT INTO records(entity,payload) VALUES (?,?)')->execute([$entity,$payload]);
@@ -438,11 +442,16 @@ try {
         $s=state($db);
         $clients=array_column($s['clients'],null,'id');
         $signatures=array_column($s['signatures'],null,'id');
+        $issuers=array_column($s['issuers'],null,'id');
         $clientId = $input['client_id'];
         $signatureId = $input['signature_id'];
+        $issuerId = $input['issuer_id'] ?? null;
         $clientRecord = $clients[$clientId] ?? ($clients[(int)$clientId] ?? null);
         $signatureRecord = $signatures[$signatureId] ?? ($signatures[(int)$signatureId] ?? null);
-        if(!$clientRecord || !$signatureRecord || !is_array($s['issuer']) || empty($s['issuer'])) {
+        $issuerRecord = ($issuerId !== null && $issuerId !== '')
+            ? ($issuers[$issuerId] ?? ($issuers[(int)$issuerId] ?? null))
+            : ($s['issuers'][0] ?? (is_array($s['issuer']) && !empty($s['issuer']) ? $s['issuer'] : null));
+        if(!$clientRecord || !$signatureRecord || !$issuerRecord) {
             $db->rollBack();
             respond('Completa cliente, firma y emisor antes de generar la cuenta.',422);
         }
@@ -455,7 +464,7 @@ try {
         $bill=[
             'client'=>$clientRecord,
             'signature'=>$signatureRecord,
-            'issuer'=>$s['issuer'],
+            'issuer'=>$issuerRecord,
             'rows'=>$rows,
             'total'=>array_sum(array_column($rows,'amount')),
             'concept'=>'RUTA: '.($clientRecord['name'] ?? ''),

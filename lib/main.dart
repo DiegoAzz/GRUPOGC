@@ -50,6 +50,7 @@ class _HomeState extends State<Home> {
     'signatures': [],
     'bills': [],
     'issuer': {},
+    'issuers': [],
     'vehicles': [],
     'drivers': []
   };
@@ -65,12 +66,23 @@ class _HomeState extends State<Home> {
     }
   }
 
+  void _applyState(dynamic result) {
+    final map = Map<String, dynamic>.from(result);
+    if (map['issuers'] == null) {
+      final single = map['issuer'];
+      map['issuers'] = (single is Map && single.isNotEmpty)
+          ? [Map<String, dynamic>.from(single)]
+          : <dynamic>[];
+    }
+    data = map;
+  }
+
   Future<void> restoreSession() async {
     try {
       final result = await api.call('state');
       if (!mounted) return;
       setState(() {
-        data = Map<String, dynamic>.from(result);
+        _applyState(result);
         api.token = 'cookie-session';
       });
     } catch (_) {
@@ -106,7 +118,7 @@ class _HomeState extends State<Home> {
 
   Future<void> refresh() async {
     final result = await api.call('state');
-    if (mounted) setState(() => data = Map<String, dynamic>.from(result));
+    if (mounted) setState(() => _applyState(result));
   }
 
   Future<Map<String, String>?> form(String title, Map<String, String> fields,
@@ -175,7 +187,7 @@ class _HomeState extends State<Home> {
     }
     final values = await form(
         entity == 'issuer'
-            ? 'Datos del emisor'
+            ? (item == null ? 'Nuevo emisor' : 'Editar emisor')
             : '${item == null ? 'Nuevo registro' : 'Editar registro'} · ${fields.values.first}',
         fields,
         initial: initial,
@@ -249,7 +261,10 @@ class _HomeState extends State<Home> {
       if (!mounted) return;
       setState(() {
         if (entity == 'issuer') {
-          data['issuer'] = <String, dynamic>{};
+          (data['issuers'] as List).removeWhere((r) => r['id'] == item['id']);
+          data['issuer'] = (data['issuers'] as List).isNotEmpty
+              ? Map<String, dynamic>.from((data['issuers'] as List).first)
+              : <String, dynamic>{};
         } else {
           (data[entity] as List).removeWhere((r) => r['id'] == item['id']);
         }
@@ -261,21 +276,30 @@ class _HomeState extends State<Home> {
   }
 
   Future<void> generate() async {
+    final issuers = data['issuers'] as List;
     if ((data['clients'] as List).isEmpty ||
         (data['signatures'] as List).isEmpty ||
-        (data['issuer'] as Map).isEmpty) {
+        issuers.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text(
               'Registra primero un cliente, una firma y los datos del emisor.')));
       return;
     }
-    final values = await form('Generar cuenta · RUTA: cliente elegido', {
-      'client_id': 'Cliente',
-      'signature_id': 'Firma'
-    }, choices: {
-      'client_id': options('clients'),
-      'signature_id': options('signatures')
-    });
+    final values = await form(
+        'Generar cuenta · RUTA: cliente elegido',
+        {
+          'client_id': 'Cliente',
+          'issuer_id': 'Emisor',
+          'signature_id': 'Firma'
+        },
+        initial: issuers.length == 1
+            ? {'issuer_id': '${issuers.first['id']}'}
+            : null,
+        choices: {
+          'client_id': options('clients'),
+          'issuer_id': options('issuers'),
+          'signature_id': options('signatures')
+        });
     if (values == null || !mounted) return;
     final range = await showDateRangePicker(
         context: context,
@@ -489,12 +513,10 @@ class _HomeState extends State<Home> {
       'vehicles',
       'drivers'
     ][page];
-    final records = page == 4
-        ? <dynamic>[]
-        : (data[entity] as List)
-            .where((r) =>
-                jsonEncode(r).toLowerCase().contains(query.toLowerCase()))
-            .toList();
+    final records = (data[page == 4 ? 'issuers' : entity] as List)
+        .where(
+            (r) => jsonEncode(r).toLowerCase().contains(query.toLowerCase()))
+        .toList();
     final total = (data['charges'] as List)
         .fold<num>(0, (sum, r) => sum + (r['amount'] as num));
     return Scaffold(
@@ -618,48 +640,13 @@ class _HomeState extends State<Home> {
                       ? '${(data['charges'] as List).length} registros · Total ${money(total)}'
                       : 'Gestiona la información de tus cuentas de cobro'),
                   const SizedBox(height: 24),
-                  if (page != 4)
-                    TextField(
-                        decoration: const InputDecoration(
-                            hintText: 'Buscar…',
-                            prefixIcon: Icon(Icons.search)),
-                        onChanged: (v) => setState(() => query = v)),
+                  TextField(
+                      decoration: const InputDecoration(
+                          hintText: 'Buscar…',
+                          prefixIcon: Icon(Icons.search)),
+                      onChanged: (v) => setState(() => query = v)),
                   const SizedBox(height: 16),
-                  if (page == 4)
-                    Card(
-                        child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text((data['issuer'] as Map).isEmpty
-                                      ? 'Configura los datos que aparecerán en tus documentos.'
-                                      : (data['issuer'] as Map)
-                                          .values
-                                          .join('\n')),
-                                  const SizedBox(height: 16),
-                                  FilledButton(
-                                      onPressed: busy
-                                          ? null
-                                          : () => edit(
-                                              'issuer',
-                                              Map<String, dynamic>.from(
-                                                  data['issuer'])),
-                                      child: const Text(
-                                          'Editar datos del emisor')),
-                                  if (data['issuer']['id'] != null)
-                                    TextButton.icon(
-                                        onPressed: busy
-                                            ? null
-                                            : () => deleteRecord(
-                                                'issuer',
-                                                Map<String, dynamic>.from(
-                                                    data['issuer'])),
-                                        icon: const Icon(Icons.delete_outline),
-                                        label: const Text(
-                                            'Eliminar datos del emisor')),
-                                ])))
-                  else if (records.isEmpty)
+                  if (records.isEmpty)
                     const Padding(
                         padding: EdgeInsets.all(40),
                         child: Center(
@@ -679,7 +666,9 @@ class _HomeState extends State<Home> {
                                           ? Icons.receipt_long
                                           : page == 1
                                               ? Icons.person_outline
-                                              : Icons.picture_as_pdf,
+                                              : page == 4
+                                                  ? Icons.business_outlined
+                                                  : Icons.picture_as_pdf,
                                       color: const Color(0xff006bb6)),
                               title: Text(page == 0
                                   ? 'Planilla ${r['sheet']} · ${money(r['amount'])}'
@@ -690,8 +679,10 @@ class _HomeState extends State<Home> {
                                   ? '${r['date']} · ${r['client_name']}\n${r['vehicle']} · ${r['driver']}'
                                   : page == 3
                                       ? '${r['client']['name']} · ${r['from']} al ${r['to']}'
-                                      : r['document']),
-                              isThreeLine: page == 0,
+                                      : page == 4
+                                          ? '${r['document'] ?? ''}${(r['city'] ?? '').toString().isNotEmpty ? ' · ${r['city']}' : ''}\n${r['phone'] ?? ''}${(r['email'] ?? '').toString().isNotEmpty ? ' · ${r['email']}' : ''}'
+                                          : r['document']),
+                              isThreeLine: page == 0 || page == 4,
                               trailing: IconButton(
                                   tooltip: 'Eliminar registro',
                                   icon: const Icon(Icons.delete_outline),
@@ -707,12 +698,10 @@ class _HomeState extends State<Home> {
                     }),
                   const SizedBox(height: 80)
                 ]))),
-        floatingActionButton: page == 4
-            ? null
-            : FloatingActionButton.extended(
-                onPressed:
-                    busy ? null : () => page == 3 ? generate() : edit(entity),
-                icon: Icon(page == 3 ? Icons.picture_as_pdf : Icons.add),
-                label: Text(page == 3 ? 'Generar cuenta' : 'Nuevo')));
+        floatingActionButton: FloatingActionButton.extended(
+            onPressed:
+                busy ? null : () => page == 3 ? generate() : edit(entity),
+            icon: Icon(page == 3 ? Icons.picture_as_pdf : Icons.add),
+            label: Text(page == 3 ? 'Generar cuenta' : 'Nuevo')));
   }
 }
