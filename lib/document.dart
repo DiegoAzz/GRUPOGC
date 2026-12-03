@@ -5,6 +5,18 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'bill_columns.dart';
 
+String billTitle(Map<String, dynamic> bill) {
+  final number = (bill['number'] ?? '').toString().trim();
+  return number.isEmpty ? 'Cuenta sin consecutivo' : 'Cuenta $number';
+}
+
+String billPdfFileName(Map<String, dynamic> bill) {
+  final number = (bill['number'] ?? '').toString().trim();
+  return number.isEmpty
+      ? 'Cuenta-sin-consecutivo-${bill['id'] ?? 'doc'}.pdf'
+      : 'Cuenta-$number.pdf';
+}
+
 String money(num cents) =>
     NumberFormat.currency(locale: 'es_CO', symbol: r'$', decimalDigits: 2)
         .format(cents / 100);
@@ -111,6 +123,7 @@ Future<Uint8List> buildDocument(Map<String, dynamic> bill) async {
       signatureBytes = base64Decode(rawImg);
     }
   } catch (_) {}
+  final number = (bill['number'] ?? '').toString().trim();
   doc.addPage(pw.MultiPage(
       pageFormat:
           columns.length > 5 ? PdfPageFormat.a4.landscape : PdfPageFormat.a4,
@@ -118,7 +131,7 @@ Future<Uint8List> buildDocument(Map<String, dynamic> bill) async {
       footer: (context) => pw.Align(
           alignment: pw.Alignment.centerRight,
           child: pw.Text(
-              'Cuenta ${bill['number']} · ${context.pageNumber} / ${context.pagesCount}',
+              '${billTitle(bill)} · ${context.pageNumber} / ${context.pagesCount}',
               style: const pw.TextStyle(fontSize: 9))),
       build: (_) => [
             pw.Center(child: pw.Text(headingDate)),
@@ -126,8 +139,12 @@ Future<Uint8List> buildDocument(Map<String, dynamic> bill) async {
             pw.Center(
                 child: pw.Text(
                     equivalent
-                        ? 'DOCUMENTO EQUIVALENTE A FACTURA\nN°${bill['number']}'
-                        : 'CUENTA DE COBRO N.º ${bill['number']}',
+                        ? (number.isEmpty
+                            ? 'DOCUMENTO EQUIVALENTE A FACTURA'
+                            : 'DOCUMENTO EQUIVALENTE A FACTURA\nN°$number')
+                        : (number.isEmpty
+                            ? 'CUENTA DE COBRO'
+                            : 'CUENTA DE COBRO N.º $number'),
                     textAlign: pw.TextAlign.center,
                     style: pw.TextStyle(
                         fontSize: equivalent ? 14 : 17,

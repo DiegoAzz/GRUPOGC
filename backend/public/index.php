@@ -486,20 +486,38 @@ try {
         $layoutInput=$input;
         $layoutInput['columns'] ??= [['key'=>'date','label'=>'Fecha'],['key'=>'sheet','label'=>'Planilla'],['key'=>'amount','label'=>'Valor']];
         $bill=billLayout($bill,$layoutInput);
-        $maxId=(int)$db->query('SELECT id FROM bills ORDER BY id DESC LIMIT 1 FOR UPDATE')->fetchColumn();
-        if ($maxId > 0) {
-            $id = $maxId + 1;
-            $db->prepare("INSERT INTO bills(id, payload) VALUES (?, '{}')")->execute([$id]);
-        } else {
-            $db->exec("INSERT INTO bills(payload) VALUES ('{}')");
-            $id=(int)$db->lastInsertId();
+        $withConsecutive = !isset($input['with_consecutive'])
+            || ($input['with_consecutive'] !== false && $input['with_consecutive'] !== 0 && $input['with_consecutive'] !== '0' && $input['with_consecutive'] !== 'false');
+        $maxConsecutive = 0;
+        $minRowId = null;
+        foreach ($db->query('SELECT id, payload FROM bills ORDER BY id DESC FOR UPDATE') as $row) {
+            $rowId = (int)$row['id'];
+            $minRowId = $minRowId === null ? $rowId : min($minRowId, $rowId);
+            $existing = json_decode($row['payload'], true);
+            if (!is_array($existing)) continue;
+            if (($existing['has_consecutive'] ?? true) === false) continue;
+            $c = isset($existing['consecutive']) && is_int($existing['consecutive'])
+                ? $existing['consecutive']
+                : (preg_match('/^CC-(\d+)$/', (string)($existing['number'] ?? ''), $m) ? (int)$m[1] : $rowId);
+            if ($c > $maxConsecutive) $maxConsecutive = $c;
         }
+        $db->exec("INSERT INTO bills(payload) VALUES ('{}')");
+        $id=(int)$db->lastInsertId();
         if ($id <= 0) {
             $db->rollBack();
-            respond('No se pudo generar el consecutivo de la cuenta. Verifica la tabla bills.',500);
+            respond('No se pudo generar la cuenta. Verifica la tabla bills.',500);
         }
         $bill['id']=$id;
-        $bill['number']='CC-'.$id;
+        if ($withConsecutive) {
+            $consecutive = $maxConsecutive > 0 ? $maxConsecutive + 1 : ($minRowId ?? $id);
+            $bill['has_consecutive'] = true;
+            $bill['consecutive'] = $consecutive;
+            $bill['number'] = 'CC-'.$consecutive;
+        } else {
+            $bill['has_consecutive'] = false;
+            $bill['consecutive'] = null;
+            $bill['number'] = '';
+        }
         $db->prepare('UPDATE bills SET payload=? WHERE id=?')->execute([json_encode($bill,JSON_UNESCAPED_UNICODE),$id]);
         $db->commit();
         respond($bill);

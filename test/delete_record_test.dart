@@ -219,5 +219,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('ANDRES CALVO').last, findsOneWidget);
     expect(find.text('EMISOR DOS').last, findsOneWidget);
+    await tester.tap(find.text('EMISOR DOS').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('consecutive_mode')));
+    await tester.pumpAndSettle();
+    expect(
+        find.text('Sin consecutivo (no afecta consecutivos)').last, findsOneWidget);
   });
 }

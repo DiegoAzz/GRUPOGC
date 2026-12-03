@@ -78,8 +78,12 @@ class _BillEditDialogState extends State<BillEditDialog> {
           (double.parse((r['value'] as String).replaceAll(',', '.')) * 100)
               .round(),
     );
+    final bill = Map<String, dynamic>.from(widget.contextData['bill']);
+    final billNumber = (bill['number'] ?? '').toString().trim();
     return AlertDialog(
-      title: Text('Editar cuenta ${widget.contextData['bill']['number']}'),
+      title: Text(billNumber.isEmpty
+          ? 'Editar cuenta sin consecutivo'
+          : 'Editar cuenta $billNumber'),
       content: SizedBox(
         width: 600,
         height: 450,

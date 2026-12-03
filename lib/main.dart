@@ -232,7 +232,7 @@ class _HomeState extends State<Home> {
     final label = entity == 'charges'
         ? 'Planilla ${item['sheet']}'
         : entity == 'bills'
-            ? 'Cuenta ${item['number']}'
+            ? billTitle(item)
             : item['name'].toString();
     final confirmed = await showDialog<bool>(
       context: context,
@@ -290,15 +290,24 @@ class _HomeState extends State<Home> {
         {
           'client_id': 'Cliente',
           'issuer_id': 'Emisor',
-          'signature_id': 'Firma'
+          'signature_id': 'Firma',
+          'consecutive_mode': 'Consecutivo',
         },
-        initial: issuers.length == 1
-            ? {'issuer_id': '${issuers.first['id']}'}
-            : null,
+        initial: {
+          if (issuers.length == 1) 'issuer_id': '${issuers.first['id']}',
+          'consecutive_mode': 'auto',
+        },
         choices: {
           'client_id': options('clients'),
           'issuer_id': options('issuers'),
-          'signature_id': options('signatures')
+          'signature_id': options('signatures'),
+          'consecutive_mode': const [
+            DropdownMenuItem(
+                value: 'auto', child: Text('Con consecutivo (CC-...)')),
+            DropdownMenuItem(
+                value: 'none',
+                child: Text('Sin consecutivo (no afecta consecutivos)')),
+          ],
         });
     if (values == null || !mounted) return;
     final range = await showDateRangePicker(
@@ -331,9 +340,17 @@ class _HomeState extends State<Home> {
               ],
             }));
     if (layout == null || !mounted) return;
+    final withConsecutive = values['consecutive_mode'] != 'none';
+    final request = Map<String, dynamic>.from(values)
+      ..remove('consecutive_mode');
     await run(() async {
-      final bill = await api
-          .call('generate', {...values, ...layout, 'from': from, 'to': to});
+      final bill = await api.call('generate', {
+        ...request,
+        ...layout,
+        'from': from,
+        'to': to,
+        'with_consecutive': withConsecutive,
+      });
       await refresh();
       if (mounted) await preview(Map<String, dynamic>.from(bill));
     });
@@ -349,7 +366,7 @@ class _HomeState extends State<Home> {
             builder: (previewContext) => StatefulBuilder(
                 builder: (context, updatePreview) => Scaffold(
                     appBar: AppBar(
-                        title: Text('Cuenta ${bill['number']}'),
+                        title: Text(billTitle(bill)),
                         actions: [
                           TextButton.icon(
                             icon: const Icon(Icons.edit_outlined),
@@ -446,7 +463,7 @@ class _HomeState extends State<Home> {
                     body: PdfPreview(
                         key: ValueKey(bytes),
                         build: (_) async => bytes,
-                        pdfFileName: 'Cuenta-${bill['number']}.pdf',
+                        pdfFileName: billPdfFileName(bill),
                         canChangePageFormat: false,
                         canChangeOrientation: false,
                         allowSharing: true)))));
@@ -673,7 +690,7 @@ class _HomeState extends State<Home> {
                               title: Text(page == 0
                                   ? 'Planilla ${r['sheet']} · ${money(r['amount'])}'
                                   : page == 3
-                                      ? 'Cuenta ${r['number']}'
+                                      ? billTitle(r)
                                       : r['name']),
                               subtitle: Text(page == 0
                                   ? '${r['date']} · ${r['client_name']}\n${r['vehicle']} · ${r['driver']}'
