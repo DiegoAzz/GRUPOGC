@@ -240,7 +240,7 @@ class _HomeState extends State<Home> {
         title: const Text('¿Eliminar registro?'),
         content: Text(
             'Se eliminará «$label». Esta acción no se puede deshacer.\n\n'
-            '${entity == 'bills' ? 'Se quitará del historial. Los cobros originales y los PDF descargados se conservarán.' : 'Las cuentas de cobro ya emitidas conservarán su información.'}'),
+            '${entity == 'bills' ? 'Se quitará del historial y su consecutivo quedará libre si era de las últimas cuentas. Los cobros originales se conservarán.' : 'Las cuentas de cobro ya emitidas conservarán su información.'}'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context, false),

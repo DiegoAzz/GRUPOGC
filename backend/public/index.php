@@ -392,6 +392,13 @@ try {
         }
         $db->prepare("DELETE FROM $table WHERE $where")->execute($params);
         $db->commit();
+        if ($entity === 'bills') {
+            try {
+                $maxId = (int)$db->query('SELECT id FROM bills ORDER BY id DESC LIMIT 1')->fetchColumn();
+                $nextId = $maxId > 0 ? $maxId + 1 : $id;
+                $db->exec('ALTER TABLE bills AUTO_INCREMENT = ' . $nextId);
+            } catch (Throwable) {}
+        }
         respond(true);
     }
     if ($action==='save') {
@@ -479,8 +486,14 @@ try {
         $layoutInput=$input;
         $layoutInput['columns'] ??= [['key'=>'date','label'=>'Fecha'],['key'=>'sheet','label'=>'Planilla'],['key'=>'amount','label'=>'Valor']];
         $bill=billLayout($bill,$layoutInput);
-        $db->exec("INSERT INTO bills(payload) VALUES ('{}')");
-        $id=(int)$db->lastInsertId();
+        $maxId=(int)$db->query('SELECT id FROM bills ORDER BY id DESC LIMIT 1 FOR UPDATE')->fetchColumn();
+        if ($maxId > 0) {
+            $id = $maxId + 1;
+            $db->prepare("INSERT INTO bills(id, payload) VALUES (?, '{}')")->execute([$id]);
+        } else {
+            $db->exec("INSERT INTO bills(payload) VALUES ('{}')");
+            $id=(int)$db->lastInsertId();
+        }
         if ($id <= 0) {
             $db->rollBack();
             respond('No se pudo generar el consecutivo de la cuenta. Verifica la tabla bills.',500);
